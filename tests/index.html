@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>WorkRadar checks</title></head>
+<body>
+  <h1>WorkRadar checks</h1>
+  <ul id="out"></ul>
+  <script src="../js/data.js"></script>
+  <script src="../js/rules.js"></script>
+  <script>
+    const byId = id => ITEMS.find(i => i.id === id);
+    function check(name, ok) {
+      const li = document.createElement('li');
+      li.textContent = (ok ? 'PASS: ' : 'FAIL: ') + name;
+      document.getElementById('out').appendChild(li);
+    }
+    check('Release bug is Urgent', listOf(byId('JIRA-142')) === 'urgent');
+    check('Unanswered client email is Urgent', listOf(byId('MAIL-31')) === 'urgent');
+    check('Sprint review is To do today', listOf(byId('CAL-12')) === 'todo');
+    check('Hiring plan is Not for today', listOf(byId('HR-4')) === 'later');
+    check('Finds all 5 planted blockers', ['PR-409', 'QA-58', 'MKT-88', 'UX-19', 'PR-421'].every(id => findBlocker(byId(id))));
+    check('Finds no other blockers', ITEMS.filter(findBlocker).length === 5);
+    check('Every item has a source', ITEMS.every(i => i.sources.length > 0));
+    check('Every blocker has someone who can help', ITEMS.filter(findBlocker).every(i => i.unblocker));
+  </script>
+</body>
+</html>
