@@ -1,4 +1,5 @@
-// Made-up sample data. The "current time" in this story is 9:30 AM.
+// The sample content first uploaded to the online store. The app no longer reads this file;
+// the checks in tests/ do. Made-up sample data. The "current time" in this story is 9:30 AM.
 const TEAM = ['Marcus Lee', 'Priya Nair', 'Devon Brooks', 'Nina Patel', 'Sam Okafor', 'Leo Martins', 'Mei Chen'];
 
 // due = hours from now. goal / customer / people decide importance.

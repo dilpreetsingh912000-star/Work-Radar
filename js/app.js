@@ -23,9 +23,10 @@ function header(tab) {
     ${tab === 'activity' ? `<button class="btn" data-act="offline">${offline ? 'Go back online' : 'Simulate offline'}</button>` : ''}
     <div class="menu"><button class="btn" data-act="menu">Tools: 4 sample &#9662;</button>
       <div class="menu-panel" id="menu" hidden>
-        <p>Slack, Jira, GitHub, Email<br><span class="hint">Made-up data, not connected</span></p>
+        <p>Slack, Jira, GitHub, Email<br><span class="hint">Made-up data, saved online. You are ${esc(Store.user)}.</span></p>
+        <button class="btn" data-act="share">Copy team link</button>
         <button class="btn" data-act="reset">Reset the demo</button>
-        <button class="btn" data-act="signout">Sign out</button>
+        <button class="btn" data-act="rename">Change name</button>
       </div></div>
   </div></header>`;
 }
@@ -40,18 +41,20 @@ function itemRow(i) {
 }
 
 /* ---------- screens ---------- */
-function login() {
-  return `<main class="login"><form class="card" id="login-form">
+function welcome() {
+  return `<main class="login"><form class="card" id="name-form">
     <span class="brand"><span class="logo">&#9678;</span>WorkRadar</span>
-    <h2>Sign in to your workspace</h2>
-    <label>Work email<input class="field" id="email" type="email" required placeholder="asha@company.com"></label>
-    <button class="btn primary wide" type="submit">Continue with work email</button>
-    <button class="btn wide" type="button" data-act="demo">Continue with Google</button>
-    <button class="btn wide" type="button" data-act="demo">Continue with Microsoft</button>
-    <p class="hint">Demo sign-in: no password, and nothing leaves this browser.</p>
+    <h2>Who are you?</h2>
+    <label>Your name<input class="field" id="name" required maxlength="80" autocomplete="name" placeholder="Asha"></label>
+    <button class="btn primary wide" type="submit">Continue</button>
+    <p class="hint">No password. Your name is shown next to what you do, and is not checked. Use made-up data only.</p>
   </form></main>`;
 }
 
+function notice(title, text, retry) {
+  return `<main class="login"><section class="card"><span class="brand"><span class="logo">&#9678;</span>WorkRadar</span>
+    <h2>${title}</h2><p>${text}</p>${retry ? '<button class="btn primary wide" data-act="retry">Try again</button>' : ''}</section></main>`;
+}
 function brief() {
   const items = open();
   const inMeetings = i => MEETINGS.some(m => m.item === i.id);
@@ -87,7 +90,7 @@ function brief() {
         ${later.length ? `<details class="card" data-list="later"><summary class="eyebrow"><span>Not for today (${later.length})</span></summary>${rows(later)}</details>` : ''}
         ${handled.length ? `<section class="card"><div class="eyebrow"><span>Handled or snoozed</span><span class="count">${handled.length}</span></div>
           <div class="list">${handled.map(i => `<div class="row"><span class="grow"><span class="title">${esc(i.short)}</span>
-          <span class="meta">${Store.data.done[i.id] ? 'Done' : 'Snoozed until tomorrow'}</span></span>
+          <span class="meta">${esc(Store.data.done[i.id] ? 'Done by ' + Store.data.done[i.id] : 'Snoozed until tomorrow by ' + Store.data.snoozed[i.id])}</span></span>
           <button class="link" data-act="restore" data-id="${i.id}">Bring back</button></div>`).join('')}</div></section>` : ''}
       </div>
       <div class="stack">
@@ -156,14 +159,31 @@ function activityPage() {
 function render() {
   closeModal();
   const [page, id] = location.hash.replace('#/', '').split('/');
-  if (!Store.data.user) { app.innerHTML = login(); return; }
+  if (Store.status === 'loading') { app.innerHTML = notice('Loading', 'Fetching your team board.'); return; }
+  if (Store.status === 'nolink') { app.innerHTML = notice('Open your team link', 'This page needs the full link for your team, the one ending in a long code.'); return; }
+  if (Store.status === 'badlink') { app.innerHTML = notice('This team link does not work', 'Check that you copied the whole link.'); return; }
+  if (Store.status === 'offline') { app.innerHTML = notice('No internet, try again', 'The board could not be loaded. The online store may also be paused.', true); return; }
+  if (!Store.user) { app.innerHTML = welcome(); return; }
   if (page === 'item' && find(id)) app.innerHTML = detail(find(id));
   else if (page === 'blocked') app.innerHTML = blockedPage();
   else if (page === 'activity') app.innerHTML = activityPage();
   else app.innerHTML = brief();
-  window.scrollTo(0, 0);
 }
 
+async function start() {
+  Store.status = 'loading';
+  render();
+  await Store.load();
+  render();
+}
+
+// Picks up what other people did, without disturbing an open pop-up.
+async function catchUp() {
+  if (Store.status !== 'ready' || modal.innerHTML) return;
+  const before = JSON.stringify(Store.data);
+  try { await Store.refresh(); } catch (e) { return; }
+  if (!modal.innerHTML && JSON.stringify(Store.data) !== before) render();
+}
 /* ---------- pop-ups and messages ---------- */
 function showModal(html) {
   modal.innerHTML = `<div class="overlay"><div class="card dialog" role="dialog" aria-modal="true">${html}</div></div>`;
@@ -175,19 +195,24 @@ function closeModal() { modal.innerHTML = ''; }
 function say(text, undo) {
   clearTimeout(toastTimer);
   toast.innerHTML = `<div><span>${esc(text)}</span>${undo ? '<button class="link" id="undo">Undo</button>' : ''}</div>`;
-  if (undo) document.getElementById('undo').onclick = () => { undo(); Store.save(); toast.innerHTML = ''; render(); };
+  if (undo) document.getElementById('undo').onclick = async () => {
+    toast.innerHTML = '';
+    if (await save(...undo)) render();
+  };
   toastTimer = setTimeout(() => { toast.innerHTML = ''; }, 6000);
 }
 
-// Makes a change, saves it, returns to the Morning Brief and offers Undo.
-function act(text, change) {
-  const before = JSON.stringify(Store.data);
-  change(Store.data);
-  Store.save();
-  say(text, () => { Store.data = JSON.parse(before); });
-  go('#/brief');
+async function save(action, id, detail) {
+  try { await Store.add(action, id, detail); return true; }
+  catch (e) { console.warn(e); say('Not saved. No internet, try again'); return false; }
 }
 
+// Saves a change, returns to the Morning Brief and offers Undo where it can be undone.
+async function act(text, change, undo) {
+  if (!await save(...change)) return;
+  say(text, undo);
+  go('#/brief');
+}
 function messageBox(i, kind) {
   const b = findBlocker(i);
   const to = kind === 'remind' ? i.unblocker.replace(/ \(.*\)/, '') : owner(i).replace(' (you)', '');
@@ -196,7 +221,7 @@ function messageBox(i, kind) {
     : `Hi, about "${i.title}" (${i.id}): `;
   showModal(`<h3>${kind === 'remind' ? 'Reminder to ' + esc(i.unblocker) : 'Reply about ' + esc(i.id)}</h3>
     <p class="hint">Suggested draft. Edit it as you like. Sending is pretend in this demo.</p>
-    <textarea class="field" id="message">${esc(draft)}</textarea>
+    <textarea class="field" id="message" maxlength="2000">${esc(draft)}</textarea>
     <div class="actions" style="margin:0"><button class="btn primary" data-act="send-${kind}" data-id="${i.id}">Send</button>
       <button class="btn" data-act="copy">Copy</button><button class="btn" data-act="close">Cancel</button></div>`);
 }
@@ -218,25 +243,37 @@ document.addEventListener('click', e => {
   const i = id ? find(id) : null;
   switch (name) {
     case 'menu': { const m = document.getElementById('menu'); m.hidden = !m.hidden; break; }
-    case 'demo': Store.data.user = 'demo@company.com'; Store.save(); go('#/brief'); break;
-    case 'signout': Store.data.user = null; Store.save(); go('#/login'); break;
-    case 'reset': Store.reset(); say('Demo reset'); go('#/brief'); break;
+    case 'retry': start(); break;
+    case 'rename': Store.setName(''); render(); break;
+    case 'share': {
+      const box = document.createElement('input');
+      box.value = location.href.split('#')[0] + '#board=' + Store.board;
+      document.body.appendChild(box);
+      box.select();
+      const ok = document.execCommand('copy');
+      box.remove();
+      say(ok ? 'Team link copied' : 'Could not copy the link');
+      break;
+    }
+    case 'reset': act('Demo reset for everyone on this board', ['reset']); break;
     case 'offline': offline = !offline; render(); break;
-    case 'done': act(`Marked done: ${i.short}`, d => { d.done[id] = true; }); break;
-    case 'snooze': act(`Snoozed until tomorrow: ${i.short}`, d => { d.snoozed[id] = true; }); break;
-    case 'restore': delete Store.data.done[id]; delete Store.data.snoozed[id]; Store.save(); render(); break;
+    case 'done': act(`Marked done: ${i.short}`, ['done', id], ['reopened', id]); break;
+    case 'snooze': act(`Snoozed until tomorrow: ${i.short}`, ['snoozed', id], ['reopened', id]); break;
+    case 'restore': save('reopened', id).then(ok => { if (ok) render(); }); break;
     case 'reply': case 'remind': messageBox(i, name); break;
-    case 'send-reply': act('Reply sent (pretend)', d => { d.replied[id] = document.getElementById('message').value; }); break;
+    case 'send-reply': act('Reply sent (pretend)', ['replied', id, document.getElementById('message').value]); break;
     case 'send-remind':
-      Store.data.reminded[id] = document.getElementById('message').value; Store.save();
-      say('Reminder sent (pretend)');
-      if (location.hash.startsWith('#/item')) go('#/brief'); else render();
+      save('reminded', id, document.getElementById('message').value).then(ok => {
+        if (!ok) return;
+        say('Reminder sent (pretend)');
+        if (location.hash.startsWith('#/item')) go('#/brief'); else render();
+      });
       break;
     case 'assign':
       showModal(`<h3>Assign ${esc(i.id)}</h3><select class="field" id="assignee">${TEAM.map(t => `<option ${t === owner(i) ? 'selected' : ''}>${t}</option>`).join('')}</select>
         <div class="actions" style="margin:0"><button class="btn primary" data-act="do-assign" data-id="${id}">Assign</button><button class="btn" data-act="close">Cancel</button></div>`);
       break;
-    case 'do-assign': { const who = document.getElementById('assignee').value; act(`Assigned to ${who}`, d => { d.owner[id] = who; }); break; }
+    case 'do-assign': { const who = document.getElementById('assignee').value; act(`Assigned to ${who}`, ['assigned', id, who], ['assigned', id, owner(i)]); break; }
     case 'source': { const s = i.sources[n]; sourceBox(`${s.tool} · ${s.where}`, `${s.who}, ${s.time}`, s.text); break; }
     case 'meeting': { const m = MEETINGS[n]; sourceBox(m.title, `Today, ${m.time}`, m.note); break; }
     case 'activity': { const a = ACTIVITY[n]; sourceBox(a.title, `${a.tool}, ${a.who}, ${a.time}`, a.text); break; }
@@ -252,14 +289,21 @@ document.addEventListener('click', e => {
 });
 
 document.addEventListener('submit', e => {
-  if (e.target.id !== 'login-form') return;
+  if (e.target.id !== 'name-form') return;
   e.preventDefault();
-  Store.data.user = document.getElementById('email').value;
-  Store.save();
+  const name = document.getElementById('name').value.trim();
+  if (!name) return;
+  Store.setName(name);
   go('#/brief');
 });
 
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
-window.addEventListener('hashchange', render);
-Store.load();
-render();
+window.addEventListener('hashchange', () => {
+  if (Store.readLink()) { start(); return; }
+  render();
+  window.scrollTo(0, 0);
+  catchUp();
+});
+window.addEventListener('focus', catchUp);
+Store.readLink();
+start();
